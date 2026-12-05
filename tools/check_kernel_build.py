@@ -40,9 +40,14 @@ def verify(kernel, nm):
     table = plain[offset:offset + size]
     if size != 1195 or hashlib.sha256(table).hexdigest() != TABLE_SHA:
         raise ValueError("Linked radio channel table differs from the hardware-tested table")
-    if b"mr1500x@bridge-kit" not in plain:
-        raise ValueError("Public kernel build marker is missing")
-    print("Verified loader, decompressed kernel, entry point and hardware-tested country table.")
+    if b"Linux version 4.4.176 (mr1500x@packet-recv-type)" not in plain or b") #3 " not in plain:
+        raise ValueError("Public kernel #3 build marker is missing")
+    if not any(row.split()[-1:] == ["phl_dbg_cmd_int_mit"] for row in symbols.splitlines()):
+        raise ValueError("PCIe RX interrupt moderation command is missing")
+    packet_header = (kernel / "include/uapi/linux/if_packet.h").read_text()
+    if not any(row.split()[:3] == ["#define", "PACKET_RECV_TYPE", "24"] for row in packet_header.splitlines()):
+        raise ValueError("OpenWrt packet socket option 24 is missing")
+    print("Verified loader, kernel #3 identity, entry point, Italian channel plan and performance patches.")
 
 
 if __name__ == "__main__":

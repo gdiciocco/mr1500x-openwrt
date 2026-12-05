@@ -78,6 +78,37 @@ class Installer(unittest.TestCase):
                 start.flash("it-kernel.bin")
             push.assert_not_called()
 
+    def test_existing_bridge_update_never_writes_rootfs_or_replaces_profile(self):
+        with patch.object(start, "prepare") as prep, patch.object(start, "flash", return_value=True) as flash, \
+                patch.object(start, "tune_existing") as tune, patch("builtins.input", side_effect=["y", "y"]):
+            start.guided_upgrade()
+        prep.assert_called_once_with("1")
+        flash.assert_called_once_with("it-kernel.bin")
+        tune.assert_called_once()
+
+    def test_cancelled_kernel_transfer_skips_tuning(self):
+        with patch.object(start, "prepare"), patch.object(start, "flash", return_value=False), \
+                patch.object(start, "tune_existing") as tune, patch("builtins.input", return_value="y"):
+            start.guided_upgrade()
+        tune.assert_not_called()
+
+    def test_factory_wizard_stops_if_rootfs_readiness_is_unknown(self):
+        with patch.object(start, "prepare") as prep, patch.object(start, "flash", return_value=None) as flash, \
+                patch.object(start, "system_check") as check, patch("builtins.input", return_value="y"):
+            start.guided_factory()
+        prep.assert_called_once_with("2")
+        flash.assert_called_once_with("openwrt-root.bin")
+        check.assert_not_called()
+
+    def test_factory_wizard_can_keep_stock_kernel(self):
+        with patch.object(start, "prepare"), patch.object(start, "flash", return_value=True) as flash, \
+                patch.object(start, "system_check"), patch.object(start, "configure", return_value=True) as configure, \
+                patch.object(start, "tune_existing") as tune, patch("builtins.input", side_effect=["y", "y", "n", "y"]):
+            start.guided_factory()
+        flash.assert_called_once_with("openwrt-root.bin")
+        configure.assert_called_once()
+        tune.assert_not_called()
+
     def test_recovery_page_required_after_operator_confirmation(self):
         with patch.object(start, "verified", return_value={"openwrt-root.bin": "fake"}), \
                 patch("builtins.input", return_value="MR1500X v2.0"), \
@@ -87,7 +118,7 @@ class Installer(unittest.TestCase):
         push.assert_not_called()
 
     def test_recovery_kernel_requires_local_country(self):
-        with patch.object(start, "verified"), patch("builtins.input", return_value="DE"), \
+        with patch.object(start, "verified", return_value={"it-kernel.bin": "fake"}), patch("builtins.input", return_value="DE"), \
                 patch.object(start.tftp_handshake_check, "verify_http") as probe:
             start.flash("it-kernel.bin")
         probe.assert_not_called()

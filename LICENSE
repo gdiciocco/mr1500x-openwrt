@@ -18,8 +18,10 @@ GPL-2.0 is not a stylistic choice: modules/rootfs_data_part.c is a Linux kernel
 module and links against GPL-2.0 kernel headers, so it could not be anything
 else. The rest is kept under the same license for consistency.
 
-Third-party components are not covered by the above, are not redistributed in
-this kit, and are fetched from their own sources at build time:
+Third-party components retain their respective licenses. The public source
+builder fetches the following pinned inputs. The desktop release includes
+a reconstruction template for the OpenWrt filesystem; the separate
+userspace-sources archive provides its package sources and license notices:
 
   OpenWrt 21.02.7        github.com/openwrt/openwrt @ 57a6d97ddf8f...
                          GPL-2.0 and others, per package
@@ -37,7 +39,8 @@ this kit, and are fetched from their own sources at build time:
 patches/900-rtl8192cd-sta-assoc-reply.patch modifies hostapd and is therefore
 offered under hostapd's own BSD-3-Clause terms, not GPL-2.0.
 
-RF calibration tables (etc/conf/rtl8832bre/RFE50/**, 39 files) are proprietary
+Vendor radio and thermal configuration (38 files under etc/conf/rtl8832bre/RFE50
+plus etc/conf/ther.conf) are proprietary
 vendor data. They are NOT in this kit and are not redistributed by it:
 build_image.sh extracts them from the official Mercusys firmware image that you
 download yourself. build_image.sh explains which files and why, at the step

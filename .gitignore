@@ -9,3 +9,6 @@ prepared/
 .bridge-ssh/
 
 private-backups/
+.python-*/
+factory-output/
+.prepared.portable-prepare.lock

@@ -1,0 +1,10 @@
+# Aggiornare un Mercusys MR1500X EU v2.0 da Windows
+
+Controlla che l’etichetta riporti **MR1500X EU, Ver: 2.0**. Salva la configurazione da LuCI o dall’interfaccia originale. Il kernel #3 utilizza il piano radio italiano.
+
+1. Scarica **mr1500x-bridge-v0.2.0.zip** dagli [asset della release](https://github.com/gdiciocco/mr1500x-openwrt/releases/tag/v0.2.0). Verifica lo SHA-256 con `Get-FileHash`, estrai tutto e apri **START.cmd**. Lascia connesso il PC a Internet durante la preparazione. Su Windows x64 il programma può procurarsi Python da solo.
+2. **Se hai già il bridge del fork**, premi **U**. Il programma scarica il firmware ufficiale o accetta il tuo ZIP/BIN, ricostruisce il kernel e prepara i file di ripristino. Conserva la cartella. Se LuCI mostra già il kernel `mr1500x@packet-recv-type` **#3**, puoi passare direttamente all’opzione **11**.
+3. Quando il programma invita al trasferimento, collega soltanto il PC a una porta LAN del Mercusys. Imposta Ethernet a **192.168.1.2/24**, senza gateway. A router spento, tieni premuto **RESET**, accendi e rilascialo dopo circa dieci secondi. Il programma verifica il recovery a **192.168.1.1** e chiede conferma del modello.
+4. Dopo il trasferimento lascia il router alimentato e attendi il riavvio automatico. Gli ACK finali confermano la ricezione in RAM. Ripristina l’indirizzo Ethernet del PC usato per la gestione e verifica che LuCI risponda. Il programma chiederà il **tuo indirizzo di gestione attuale** e la password SSH per applicare la moderazione RX dinamica e il backlog 2048. La rete wireless e gli indirizzi configurati vengono conservati.
+
+**Se parti dal firmware Mercusys originale**, premi **F**. L’installatore prepara anche il filesystem OpenWrt e i pacchetti per il bridge. Il programma ti guida dal primo trasferimento alla configurazione della rete. Per riprendere un passaggio interrotto puoi usare **3** per il filesystem, **10** per la persistenza, **4** per il kernel italiano, **5** per la rete e **11** per i parametri prestazionali. La [guida completa](INSTALL.md) descrive i due riavvii, la configurazione del PC e il ritorno al firmware originale.

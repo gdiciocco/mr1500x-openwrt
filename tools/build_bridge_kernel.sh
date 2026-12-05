@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Build the Italy-specific DFS client kernel using the pinned vendor SDK.
+# Build the public MR1500X kernel #3 using the pinned vendor SDK.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 work=$(realpath "${1:?Pass the work directory used by build_image.sh}")
 jobs=${2:-4}
 src=$work/gpl/MR60Xv2_GPLcode/sdk/openwrt-21.02/target/linux
-out=$work/bridge-kernel-v1
+out=$work/bridge-kernel-v3
 mkdir -p "$out" "$work/out"
 if [[ ! -f $out/.patched ]]; then
     temp=$(mktemp -d "$out/source.XXXXXX")
@@ -14,6 +14,7 @@ if [[ ! -f $out/.patched ]]; then
     sed -i 's/^# CONFIG_OVERLAY_FS is not set$/CONFIG_OVERLAY_FS=m/' "$temp/linux-4.4/.config"
     grep -qx 'CONFIG_OVERLAY_FS=m' "$temp/linux-4.4/.config"
     patch --batch --forward --fuzz=0 -d "$temp" -p1 < "$repo/patches/kernel-it-dfs-source.patch"
+    patch --batch --forward --fuzz=0 -d "$temp/linux-4.4" -p1 < "$repo/patches/kernel3-performance.patch"
     mv "$temp" "$out/source"
     touch "$out/.patched"
 fi
@@ -23,8 +24,8 @@ toolchains=("$work"/msdk/msdk-*/bin/mipsel-linux-uclibc-gcc)
 [[ ${#toolchains[@]} == 1 && -x ${toolchains[0]} ]]
 export ARCH=mips CROSS_COMPILE=${toolchains[0]%gcc}
 export DIR_LINUX="$kernel" DIR_ROOT="$bsp" DIR_BOARD="$bsp/target"
-export KBUILD_BUILD_USER=mr1500x KBUILD_BUILD_HOST=bridge-kit
-export KBUILD_BUILD_TIMESTAMP='Tue Nov 14 22:13:20 UTC 2023' KBUILD_BUILD_VERSION=1
+export KBUILD_BUILD_USER=mr1500x KBUILD_BUILD_HOST=packet-recv-type
+export KBUILD_BUILD_TIMESTAMP='Sat Dec 5 00:14:05 UTC 2026' KBUILD_BUILD_VERSION=3
 make -C "$kernel" olddefconfig
 make -C "$kernel" -j"$jobs" vmlinux
 make -C "$kernel/rtkload"

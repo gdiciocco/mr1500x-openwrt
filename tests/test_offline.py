@@ -48,6 +48,37 @@ class Offline(unittest.TestCase):
         self.assertEqual(self.shell(self.helper('wwan') + 'mr1500x_wwan_radio wlan0-vxd; mr1500x_wwan_radio wlan1-vxd').stdout.split(), ['radio5g', 'radio2g'])
         self.assertNotEqual(self.shell(self.helper('wwan') + 'mr1500x_wwan_radio wlan9', False).returncode, 0)
 
+    def test_performance_settings_upgrade_is_idempotent_and_profile_safe(self):
+        root = self.root / 'router'
+        (root / 'etc/config').mkdir(parents=True)
+        (root / 'proc').mkdir()
+        (root / 'proc/version').write_text('Linux version 4.4.176 (mr1500x@packet-recv-type) #3 Tue Dec 5\n')
+        (root / 'proc/mounts').write_text('/dev/mtdblock4 /overlay jffs2 rw,noatime 0 0\n')
+        profile = root / 'etc/config/network'
+        profile.write_text('synthetic existing profile\n')
+        env = dict(os.environ, ROOT=str(root))
+        script = REPO / 'bridge/install-performance-settings.sh'
+        for _ in range(2):
+            result = subprocess.run(['sh', str(script)], env=env, text=True, capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(profile.read_text(), 'synthetic existing profile\n')
+        hook = root / 'etc/hotplug.d/iface/95-mr1500x-rx-mit'
+        sysctl = root / 'etc/sysctl.d/95-mr1500x-backlog.conf'
+        self.assertTrue(hook.is_file())
+        self.assertIn('INTERFACE', hook.read_text())
+        self.assertIn('net.core.netdev_max_backlog=2048', sysctl.read_text())
+        for version, mounts in [
+                ('Linux version 4.4.176 #3 Tue Dec 5\n', '/dev/mtdblock4 /overlay jffs2 rw,noatime 0 0\n'),
+                ('Linux version 4.4.176 (mr1500x@packet-recv-type) #3 Tue Dec 5\n', '/dev/mtdblock4 /overlay jffs2 ro,noatime 0 0\n')]:
+            (root / 'etc/hotplug.d/iface/95-mr1500x-rx-mit').unlink(missing_ok=True)
+            (root / 'etc/sysctl.d/95-mr1500x-backlog.conf').unlink(missing_ok=True)
+            (root / 'proc/version').write_text(version)
+            (root / 'proc/mounts').write_text(mounts)
+            result = subprocess.run(['sh', str(script)], env=env, text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((root / 'etc/hotplug.d/iface/95-mr1500x-rx-mit').exists())
+            self.assertFalse((root / 'etc/sysctl.d/95-mr1500x-backlog.conf').exists())
+
     def test_lan_recovery(self):
         self.executable('uci', '#!/bin/sh\ncase "$3" in network.lan.proto) echo "$PROTO";; network.lan.ipaddr) echo "$ADDR";; network.lan.netmask) echo "$MASK";; esac\n')
         self.env.update(PROTO='static', MASK='255.255.255.0')

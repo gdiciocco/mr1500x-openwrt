@@ -5,7 +5,6 @@ import hashlib
 import io
 import ipaddress
 import json
-import os
 from pathlib import Path
 import re
 import secrets
@@ -18,6 +17,7 @@ import time
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "tools"))
 import prepare_bundle as bundle
+import portable_prepare
 import tftp_handshake_check
 import tftp_push
 import tftp_wait_ready
@@ -30,7 +30,9 @@ FALLBACK = "192.168.77.1"
 
 def verified():
     manifest = json.loads((PREPARED / "images.json").read_text())
-    if set(manifest) != set(bundle.IMAGES) | set(bundle.PACKAGES):
+    upgrade = {"stock-root.bin", "stock-kernel.bin", "it-kernel.bin"}
+    full = set(bundle.IMAGES) | set(bundle.PACKAGES)
+    if not isinstance(manifest, dict) or set(manifest) not in (upgrade, full):
         raise ValueError("Incomplete preparation. Run Prepare while online.")
     for name in manifest:
         data = (PREPARED / name).read_bytes()
@@ -40,16 +42,24 @@ def verified():
             bundle.validate(name, data)
         elif manifest[name] != bundle.PACKAGES[name][1]:
             raise ValueError("Unexpected offline package")
+    if set(manifest) == upgrade and manifest["it-kernel.bin"] != portable_prepare.ITALIAN_KERNEL_SHA256:
+        raise ValueError("The upgrade kit does not contain the tested kernel #3. Prepare the files again.")
     return manifest
 
 
-def prepare():
-    if os.name == "nt":
-        subprocess.run(["wsl.exe", "-d", "Ubuntu-22.04", "--exec", "bash", "./prepare.sh"],
-                       cwd=ROOT, check=True)
-    else:
-        subprocess.run(["bash", str(ROOT / "prepare.sh")], check=True)
+def prepare(mode=None):
+    if mode is None:
+        print("1. Existing installation of this fork (keep settings).")
+        print("2. First installation from Mercusys factory firmware.")
+        mode = input("Choose 1 or 2: ").strip()
+    if mode not in ("1", "2"):
+        raise ValueError("Preparation cancelled.")
+    donor = input("Press Enter to download the official firmware, or enter its ZIP / BIN path: ").strip().strip('"')
+    print("Preparing and checking the images on this PC. The router may remain disconnected.", flush=True)
+    portable_prepare.prepare_from_file(PREPARED, firmware_path=Path(donor) if donor else None,
+                                       factory_data=ROOT / "release-data" if mode == "2" else None)
     verified()
+    print("Ready. For an existing bridge use 4, then 11 after normal boot. For a first installation follow steps 3–5 in the guide.")
 
 
 def confirm(prompt):
@@ -59,6 +69,8 @@ def confirm(prompt):
 
 def flash(name):
     manifest = verified()
+    if name not in manifest:
+        raise ValueError("This is an upgrade-only kit. Keep your existing root filesystem, or prepare a first-install kit.")
     print("Use only an MR1500X EU v2.0. Export any settings you need first.")
     print("Connect just the PC and a LAN port. Unplug other network paths. Set Ethernet to "
           "192.168.1.2 / 255.255.255.0 without a gateway. Save the settings.")
@@ -78,8 +90,10 @@ def flash(name):
     time.sleep(180)
     if "kernel" in name:
         print("The kernel normally reboots the router automatically. Verify the running kernel before continuing.")
+        return True
     elif tftp_wait_ready.wait_for_ready(RECOVERY, 120) is not None:
         print("Recovery is responding again. Power off, then start normally with Reset released.")
+        return True
     else:
         print("Readiness unconfirmed. Keep power connected and follow Recovery in docs/INSTALL.md.")
 
@@ -118,7 +132,8 @@ def profile(ssid, password, country, address, gateway):
 
 
 def configure():
-    verified()
+    if not set(bundle.PACKAGES).issubset(verified()):
+        raise ValueError("Use option 11 to keep the current profile. A new profile requires first-install preparation.")
     host = target(RECOVERY)
     print("Use a direct Ethernet cable. Unplug any second wired path to the upstream LAN.")
     if input("Type ISOLATED when only this PC is attached to the router: ") != "ISOLATED":
@@ -136,9 +151,12 @@ def configure():
     command = (f"umask 077 && mkdir {remote} && cd {remote} || exit 1; "
                f"trap 'rm -rf {remote}' EXIT; tar -xf - && sh bridge/apply-profile.sh 5g < profile")
     subprocess.run([*ssh, command], input=setup_archive(data), check=True)
-    if input("Type REBOOT to start the saved profile now: ") == "REBOOT":
-        subprocess.run([*ssh, "sync && reboot"], check=False)
-    print("After reboot set Ethernet to automatic IP/DNS. For wired management use 192.168.77.2/24.")
+    if input("Type REBOOT to start the saved profile now: ") != "REBOOT":
+        print("Profile staged. Reboot when ready.")
+        return False
+    subprocess.run([*ssh, "sync && reboot"], check=False)
+    print("After reboot set Ethernet to automatic IP/DNS. For wired fallback use 192.168.77.2/24.")
+    return True
 
 
 def setup_archive(profile_data):
@@ -167,7 +185,8 @@ def setup_archive(profile_data):
 
 def status():
     host = target(FALLBACK)
-    cmd = ("cat /proc/version; wpa_cli -i wlan0-vxd status | grep -E '^(wpa_state|freq)='; "
+    cmd = ("cat /proc/version; echo Backlog:; cat /proc/sys/net/core/netdev_max_backlog; "
+           "wpa_cli -i wlan0-vxd status | grep -E '^(wpa_state|freq)='; "
            "ifstatus wwan | jsonfilter -e '@.up' -e '@.l3_device'; "
            "pidof relayd; gw=$(uci -q get network.wwan.gateway); "
            "test -n \"$gw\" && ping -c 3 -I wlan0-vxd \"$gw\"")
@@ -177,12 +196,56 @@ def status():
 def system_check():
     host = target(RECOVERY)
     ssh = ["ssh", *ssh_options(), host]
-    subprocess.run([*ssh, "cat /proc/version; if grep -q 'mr1500x@bridge-kit' /proc/version; "
-                    "then echo 'Fork kernel marker present'; else echo 'Vendor or other kernel'; fi; "
+    subprocess.run([*ssh, "cat /proc/version; if grep -q 'mr1500x@packet-recv-type.*#3 ' /proc/version; "
+                    "then echo 'Performance kernel #3 is running'; else echo 'Different kernel is running'; fi; "
                     "test -x /etc/init.d/mr1500x-wwan"], check=True)
     check = (ROOT / "bridge/check-persistence.sh").read_bytes()
     subprocess.run([*ssh, "sh -s"], input=check, check=True)
     print("Persistent JFFS2 storage ready.")
+
+
+def tune_existing(default=FALLBACK):
+    host = target(default)
+    script = (ROOT / "bridge/install-performance-settings.sh").read_bytes()
+    subprocess.run(["ssh", *ssh_options(), host, "sh -s"], input=script, check=True)
+
+
+def guided_upgrade():
+    print("For an existing, working installation of this fork in Italy. Export your settings from LuCI first.")
+    print("If the status already reports kernel #3, use option 11 directly.")
+    prepare("1")
+    if input("Ready to put the router in wired recovery now? [y/N] ").strip().lower() != "y":
+        return
+    if not flash("it-kernel.bin"):
+        return
+    print("Wait for normal boot, then restore the PC's previous Ethernet management address.")
+    if input("Can you reach this router's LuCI again? [y/N] ").strip().lower() == "y":
+        tune_existing()
+
+
+def guided_factory():
+    print("For a factory MR1500X EU v2.0. Export any settings you need from the factory interface.")
+    prepare("2")
+    if input("Ready to put the router in wired recovery now? [y/N] ").strip().lower() != "y":
+        return
+    if not flash("openwrt-root.bin"):
+        return
+    print("After normal boot, open LuCI at 192.168.1.1 and set the root password under System > Administration.")
+    if input("Is LuCI ready with the new password? [y/N] ").strip().lower() != "y":
+        return
+    system_check()
+    performance = input("Operating in Italy and ready to enter recovery again for kernel #3? [y/N] ").strip().lower() == "y"
+    if performance:
+        if not flash("it-kernel.bin"):
+            return
+        if input("Has the router rebooted normally and is LuCI reachable? [y/N] ").strip().lower() != "y":
+            return
+    if input("Configure the 5 GHz bridge now? [y/N] ").strip().lower() == "y":
+        rebooting = configure()
+        if performance and rebooting:
+            print("Wait for the bridge to return. Use its configured management IP, or the wired fallback.")
+            if input("Is the bridge reachable and ready for performance tuning? [y/N] ").strip().lower() == "y":
+                tune_existing()
 
 
 def repair_storage():
@@ -227,23 +290,31 @@ def main():
     actions = [("Prepare files while online", prepare),
                ("Verify all prepared files offline", verified),
                ("Install OpenWrt root filesystem", lambda: flash("openwrt-root.bin")),
-               ("Install optional Italy DFS kernel", lambda: flash("it-kernel.bin")),
+               ("Install performance kernel #3 (Italy)", lambda: flash("it-kernel.bin")),
                ("Configure the wireless bridge", configure),
                ("Check the running bridge", status),
                ("Restore official kernel", lambda: flash("stock-kernel.bin")),
                ("Restore official filesystem (erases OpenWrt settings)", lambda: flash("stock-root.bin")),
                ("Repair the specific first-boot storage failure", repair_storage),
-               ("Check installed system and storage", system_check)]
+               ("Check installed system and storage", system_check),
+               ("Apply performance settings to the installed #3 kernel (keep network profile)", tune_existing)]
     while True:
+        print("\nU. Guided update of a working bridge (preserves Wi-Fi and Ethernet settings)")
+        print("F. Guided first installation from factory firmware")
         for n, (label, _) in enumerate(actions, 1):
             print(f"{n}. {label}")
-        choice = input("Choose a number, or Q to quit: ").strip().upper()
+        choice = input("Choose U, F, a number, or Q to quit: ").strip().upper()
         if choice == "Q":
             return
-        if choice not in {str(n) for n in range(1, len(actions) + 1)}:
+        if choice not in ("U", "F") and choice not in {str(n) for n in range(1, len(actions) + 1)}:
             continue
         try:
-            actions[int(choice) - 1][1]()
+            if choice == "U":
+                guided_upgrade()
+            elif choice == "F":
+                guided_factory()
+            else:
+                actions[int(choice) - 1][1]()
             print("Step finished.")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"Stopped: {error}\nSee docs/INSTALL.md before retrying.")

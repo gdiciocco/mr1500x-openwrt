@@ -1,13 +1,21 @@
-# Install the 5 GHz client bridge
+# Install or update the MR1500X bridge
 
 ## 1. Prepare while you still have Internet
 
-Use an x86-64 PC, an Ethernet cable and the router's power supply. Read the label on the bottom and check the hardware page in the factory interface. Continue only for **Mercusys MR1500X EU Ver: 2.0**. The reference factory firmware is **1.1.3 Build 20250610**. Leave v2.20 and other models on their current firmware. Save the factory configuration from the Mercusys web interface if available. If you already run a modified image, back up your settings and read the [existing-install notes](AGENT-HANDOFF.md#existing-installations) first.
+Allow **150 MB of free disk space** for the extracted kit, portable runtime, temporary encoder files and prepared images. Check the label for **MR1500X EU, Ver: 2.0**. The tested starting point is factory **1.1.3 Build 20250610**. Keep the 2.20 revision and other models on their current firmware. Save your current settings and note your PC's Ethernet configuration.
 
-1. Download **mr1500x-bridge-v0.1.1.zip** and **SHA256SUMS.txt** from the [release](https://github.com/gdiciocco/mr1500x-openwrt/releases/tag/v0.1.1). In Windows, open PowerShell in Downloads and run `Get-FileHash .\mr1500x-bridge-v0.1.1.zip`. Match the full hash to the line for the ZIP. Right-click the ZIP, choose **Extract All** and open the extracted folder.
-2. On Windows 10/11, install [Python 3.10 or later](https://www.python.org/downloads/windows/) with **Add python.exe to PATH**. Install **OpenSSH Client** under Windows Optional Features. In an administrator terminal run `wsl --install -d Ubuntu-22.04`. Restart Windows if prompted. Open **Ubuntu 22.04** once and create its Linux username and password. Check it shows version **2** in `wsl -l -v`. The Ubuntu password is used only for installing Linux build tools.
-3. Keep at least **30 GB free** on the disk that holds Ubuntu. Double-click **START.cmd** and choose **1 – Prepare files while online**. On native Ubuntu 22.04 use `python3 start.py` from the extracted directory. The first build can take hours. The terminal prints the build directory and reuses downloaded files on subsequent runs. If a download or build stops, keep the directory, fix the reported error and choose **1** again.
-4. Wait for **READY**. Choose **2 – Verify all prepared files offline**. Keep the entire folder, including `prepared`, on this PC. It contains both installation images, two official recovery images and the two relay packages. You can now disconnect from the Internet. Leave the firmware files in that folder.
+1. Download **mr1500x-bridge-v0.2.0.zip** and **SHA256SUMS.txt** from the [release](https://github.com/gdiciocco/mr1500x-openwrt/releases/tag/v0.2.0). In Windows, compare `Get-FileHash .\mr1500x-bridge-v0.2.0.zip` with the published SHA-256. Right-click the ZIP, select **Extract All**, then double-click **START.cmd**. Use the named release ZIP, which includes the assembly data.
+2. On Windows x64, START uses Python 3.10+ if installed, or fetches a checksum-verified portable runtime on first use. Windows **OpenSSH Client** is needed to configure and verify the router. A compiler, Linux installation and WSL are unnecessary.
+3. Press **U** for a working bridge or **F** for a first installation. For preparation only, choose **1** and select your starting point. Press **Enter** to download the official donor, or enter the path to the exact official ZIP or BIN. The wizard creates the install and stock recovery files in `prepared`. Choose **2** to verify them offline. Keep the whole extracted folder.
+
+### Update an existing bridge
+
+Use this route if the fork's Wi-Fi-to-Ethernet bridge already works. Record the current wired management address and export your configuration from LuCI. If the **#3** performance kernel is already running, skip the flash and go directly to **11**.
+
+1. Select **Existing installation** during preparation. The kit contains a candidate kernel and both factory recovery files. The root filesystem and network profile stay in place.
+2. Follow the Ethernet and Reset instructions in steps 1–3 below. In Italy choose **4 – Install performance kernel #3**. Leave the router powered through flash and automatic reboot. The last TFTP ACK acknowledges delivery to RAM; it can precede the flash write by minutes.
+3. Return your Ethernet adapter to its previous management subnet. Choose **11** and enter the bridge's **current** wired management address. The wizard checks the running kernel and persistent overlay, selects dynamic RX moderation and reads back the backlog of 2048. If it reports the previous kernel, keep the router powered and diagnose before another write.
+4. Choose **6** and check connectivity from a wired device. The relay profile installed by this fork enables DHCP and broadcast forwarding. If you previously customized either, upgrade preserves your choice.
 
 ## 2. Install OpenWrt
 
@@ -17,11 +25,9 @@ Use an x86-64 PC, an Ethernet cable and the router's power supply. Read the labe
 4. Choose **3 – Install OpenWrt root filesystem** in the installer and type the model confirmation. Leave power connected throughout the transfer and the following wait. When the installer says **Recovery is responding again**, power the router off and back on with **Reset released**.
 5. Wait two minutes, then open **http://192.168.1.1/cgi-bin/luci/**. Set a root password under **System → Administration**. Choose **10 – Check installed system and storage**. Expect persistent JFFS2 storage. If it reports a RAM overlay, follow **Storage** below before continuing.
 
-### Optional Italian DFS channels
+### Optional Italian performance kernel
 
-If you are operating in Italy and your 5 GHz access point uses a DFS channel such as **100** or **124**, use **4 – Install optional Italy DFS kernel**. The stock Italian plan exposed only channels 36–48 on the tested unit. For a network using one of those channels, you can keep the stock kernel. Outside Italy, use your real country in setup and retain the vendor's country plan.
-
-Enter recovery again as in steps 2–3. Choose **4**, complete the confirmations and leave power connected for at least three minutes. The kernel transfer normally triggers an automatic reboot. Choose **10** after LuCI returns and look for **Fork kernel marker present**. An acknowledged transfer alone cannot confirm which kernel booted. If the marker is absent, keep the working installation and consult the handoff before another transfer.
+If operating in Italy, repeat the recovery connection and choose **4** to transfer kernel #3. Leave the router powered for at least three minutes and wait for its automatic reboot. On normal boot choose **10** to check for **Performance kernel #3 is running**. Continue to network setup and then use **11** at the configured management address to apply the tested runtime settings. Outside Italy retain the stock kernel and enter your actual operating country during bridge setup.
 
 ## 3. Connect the wireless bridge
 

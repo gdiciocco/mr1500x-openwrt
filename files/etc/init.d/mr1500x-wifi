@@ -34,6 +34,7 @@
 # client can associate on 2.4 GHz at all.
 
 START=35
+umask 077
 STOP=89
 
 GLOBAL=/var/run/hostapd/global
@@ -402,7 +403,7 @@ radio_sig() {
 	for v in enabled $DEV_OPTS $SEED_OPTS $FLAG_OPTS; do
 		out="$out|$(uci -q get "$s.$v")"
 	done
-	echo "$out"
+	printf '%s\n' "$out" | sha256sum | cut -d ' ' -f 1
 }
 
 # The AP wifi-iface bound to a wifi-device. Matches on mode=ap as well, not just
@@ -483,12 +484,35 @@ sync_from_wireless() {
 # Treating the first as the second would wipe a working uplink — and on a unit
 # reached THROUGH that uplink, that is a self-inflicted lockout.
 wwan_sig() {
-	local s="mr1500x-wifi.wwan"
-	echo "$(uci -q get $s.enabled)|$(uci -q get $s.ssid)|$(uci -q get $s.key)|$(uci -q get $s.encryption)"
+	local s="mr1500x-wifi.wwan" device radio
+	device=$(uci -q get "$s.device")
+	case "$device" in wlan0-vxd) radio=radio5g ;; *) radio=radio2g ;; esac
+	printf '%s\n' "$(uci -q get $s.enabled)|$(uci -q get $s.ssid)|$(uci -q get $s.key)|$(uci -q get $s.encryption)|$device|$(uci -q get mr1500x-wifi.$radio.country)" | sha256sum | cut -d ' ' -f 1
+}
+
+secure_runtime_files() {
+	local file
+	for file in /var/run/mr1500x-radio2g.sig /var/run/mr1500x-radio5g.sig /var/run/mr1500x-wwan.sig; do
+		[ ! -f "$file" ] || chmod 600 "$file"
+	done
 }
 
 publish_wwan_to_wireless() {
-	local ssid key enc en
+	local ssid key enc en device radio
+
+	# At boot the vendor configuration owns the band, even on a seeded UI.
+	# During reload preserve LuCI edits until sync_wwan_from_wireless reads them.
+	if [ "${1:-}" = boot ] || ! uci -q get wireless.wwan.ssid >/dev/null 2>&1; then
+		device=$(uci -q get mr1500x-wifi.wwan.device)
+		case "$device" in
+			wlan1-vxd) radio=radio0 ;;
+			wlan0-vxd) radio=radio1 ;;
+			*) return 1 ;;
+		esac
+		uci -q set wireless.wwan.device="$radio"
+		uci -q set wireless.wwan.ifname="$device"
+		uci -q commit wireless
+	fi
 
 	# already seeded (even to an empty string) -> the UI file wins from here on
 	uci -q get wireless.wwan.ssid >/dev/null 2>&1 && return 0
@@ -510,7 +534,7 @@ publish_wwan_to_wireless() {
 }
 
 sync_wwan_from_wireless() {
-	local ssid key enc dis
+	local ssid key enc dis device
 
 	uci -q get wireless.wwan.ssid >/dev/null 2>&1 || return 0
 
@@ -529,6 +553,16 @@ sync_wwan_from_wireless() {
 	else
 		uci -q set mr1500x-wifi.wwan.enabled=0
 	fi
+	case "$(uci -q get wireless.wwan.device)" in
+		radio0) device=wlan1-vxd ;;
+		radio1) device=wlan0-vxd ;;
+		*) return 1 ;;
+	esac
+	uci -q set mr1500x-wifi.wwan.device="$device"
+	uci -q set wireless.wwan.ifname="$device"
+	uci -q set network.wwan.device="$device"
+	uci -q commit wireless
+	uci -q commit network
 }
 
 # REMOVE the BSS, then let start_radio do the arming and the ADD again — the
@@ -543,6 +577,7 @@ restart_radio() {
 }
 
 reload() {
+	secure_runtime_files
 	local sec band old new any=0
 
 	publish_radio_to_wireless radio0 radio2g
@@ -585,6 +620,7 @@ reload() {
 }
 
 start() {
+	secure_runtime_files
 	config_load mr1500x-wifi
 	wait_global || { echo "mr1500x-wifi: no global hostapd at $GLOBAL"; return 1; }
 	start_radio radio2g 2g
@@ -596,7 +632,7 @@ start() {
 	# the signatures so the first reload after boot restarts nothing.
 	publish_radio_to_wireless radio0 radio2g
 	publish_radio_to_wireless radio1 radio5g
-	publish_wwan_to_wireless
+	publish_wwan_to_wireless boot
 	wwan_sig > /var/run/mr1500x-wwan.sig
 	refresh_netifd_wireless
 }

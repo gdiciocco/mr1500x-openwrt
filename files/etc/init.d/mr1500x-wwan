@@ -7,8 +7,9 @@
 # device (uci, or LuCI's config editor) — do not bake credentials into an image.
 #
 # WHAT IT DOES
-#   Runs wpa_supplicant on the 2.4 GHz STA vdev (wlan1-vxd) and, once the link
-#   is up, hands the interface to netifd (`ifup wwan`) so DHCP, the default
+#   Runs wpa_supplicant on a pre-created STA vdev (wlan1-vxd for 2.4 GHz,
+#   wlan0-vxd for 5 GHz) and, once authentication completes,
+#   hands the interface to netifd (`ifup wwan`) so IP setup, the default
 #   route and resolv.conf are managed the normal OpenWrt way.
 #
 #   The LAN side is untouched: br-lan keeps 192.168.1.1 and dnsmasq keeps
@@ -18,7 +19,7 @@
 # WHY NOT netifd/wifi-iface
 #   The same reason the AP is hand-rolled: OpenWrt's mac80211.sh calls
 #   `iw phy <phy> interface add`, which hangs this driver until a POWER CYCLE.
-#   wlan1-vxd already exists (the vendor driver pre-creates the vdevs), so the
+#   The selected STA must already exist (the driver pre-creates the vdevs), so the
 #   supplicant is pointed straight at it and no interface is ever created.
 #
 # WHY `ifup wwan` ALONE IS NOT ENOUGH  (netifd + phy80211)
@@ -47,22 +48,33 @@
 #   - wpad on this image has NO wpa_passphrase applet, so a plaintext
 #     passphrase is written as psk="..." and wpa_supplicant derives the key
 #     itself. A 64-hex PSK in `option key` also works and is passed through
-#     unquoted. Both forms are equivalent — if one fails the other fails too, so
-#     a 4-way that never completes means the PASSPHRASE IS WRONG (that is what
-#     it turned out to be here), not that the encoding needs changing.
+#     unquoted. Use a derived PSK for arbitrary passphrase punctuation. A stalled
+#     handshake can also indicate a failure in the wireless data path.
 #
-# The radio is shared with the 2.4 GHz AP, so associating with an upstream AP
-# on another channel will drag our own AP to that channel. That is how repeater
-# mode works on this chip; it is not a bug to chase.
+# The STA shares its radio/channel with that band's AP. The 5 GHz STA mapping
+# and WPA2 association were verified on an MR1500X v2.0.
 
 START=36
 STOP=16
+umask 077
 
 CONF=/var/run/mr1500x-wwan.conf
 PIDF=/var/run/mr1500x-wwan.pid
 LOGF=/var/log/mr1500x-wwan.log
+DEVF=/var/run/mr1500x-wwan.device
+WATCHPIDF=/var/run/mr1500x-wwan-watch.pid
+
+. /lib/functions/mr1500x-wwan.sh
 
 wlog() { logger -t mr1500x-wwan "$@"; }
+
+start_watch() {
+	if [ -s "$WATCHPIDF" ] && kill -0 "$(cat "$WATCHPIDF")" 2>/dev/null; then
+		return 0
+	fi
+	mr1500x_wwan_watch "$1" "$2" </dev/null >>"$LOGF" 2>&1 &
+	echo $! > "$WATCHPIDF"
+}
 
 is_hex_psk() {
 	# exactly 64 hex digits = a pre-derived PSK, passed through unquoted
@@ -70,23 +82,69 @@ is_hex_psk() {
 }
 
 start() {
-	local enabled ssid key device encryption ssid_hex psk_line country
+	local enabled ssid key device encryption ssid_hex psk_line country radio i
 
 	config_load mr1500x-wifi
 	config_get_bool enabled wwan enabled 0
 	[ "$enabled" = "1" ] || return 0
+	[ ! -e /var/run/mr1500x-profile-staged ] || {
+		wlog "profile staged; reboot before starting a new client"
+		return 1
+	}
 
 	config_get ssid       wwan ssid
 	config_get key        wwan key
 	config_get device     wwan device 'wlan1-vxd'
 	config_get encryption wwan encryption 'psk2'
+	radio=$(mr1500x_wwan_radio "$device") || {
+		wlog "unsupported STA interface $device — not creating interfaces"
+		return 1
+	}
+	config_get country "$radio" country DE
+	case "$country" in [A-Z][A-Z]) ;; *) wlog "invalid country code"; return 1 ;; esac
 
 	[ -n "$ssid" ] || { wlog "enabled but no ssid configured — not starting"; return 1; }
-	[ -e "/sys/class/net/$device" ] || { wlog "$device does not exist — not starting"; return 1; }
+	i=0
+	while [ ! -e "/sys/class/net/$device" ] && [ "$i" -lt 10 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	[ -e "/sys/class/net/$device" ] || {
+		wlog "$device is not provided by the vendor driver — not creating it"
+		return 1
+	}
+	command -v wpa_cli >/dev/null 2>&1 || { wlog "wpa_cli is required"; return 1; }
+	command -v jsonfilter >/dev/null 2>&1 || { wlog "jsonfilter is required"; return 1; }
 
 	if [ -f "$PIDF" ] && kill -0 "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null; then
-		wlog "already running"
+		[ "$(cat "$DEVF" 2>/dev/null)" = "$device" ] || {
+			wlog "a different STA is active; use restart to change bands"
+			return 1
+		}
+		start_watch "$device" "$(cat "$PIDF")"
 		return 0
+	fi
+	mr1500x_wwan_country "$device" "$country" || {
+		wlog "cannot program/confirm vendor 5 GHz country domain for $country"
+		return 1
+	}
+	mr1500x_wwan_prepare_mac "$device" || {
+		wlog "cannot provision/confirm per-unit client MACs while inactive"
+		return 1
+	}
+	if [ "$device" = wlan0-vxd ]; then
+		# The Realtek STA data path looks up a VLAN device even for
+		# untagged traffic (wireless PVID 0). WPA and IP use the parent.
+		if [ ! -e "/sys/class/net/$device.0" ]; then
+			ip link add link "$device" name "$device.0" type vlan id 0 || return 1
+		fi
+		grep -Eq 'VID:[[:space:]]*0([[:space:]]|$)' "/proc/net/vlan/$device.0" &&
+			grep -Eq "^Device: $device$" "/proc/net/vlan/$device.0" || {
+			wlog "unexpected wireless VLAN device"
+			return 1
+		}
+		# Open the existing primary after programming its MAC and country.
+		ip link set dev wlan0 up || return 1
 	fi
 
 	ssid_hex="$(printf '%s' "$ssid" | hexdump -v -e '/1 "%02x"')"
@@ -112,6 +170,7 @@ start() {
 	cat > "$CONF" <<EOF
 # generated by /etc/init.d/mr1500x-wwan — edits are lost on restart
 ctrl_interface=/var/run/wpa_supplicant
+country=$country
 ap_scan=1
 network={
 	ssid=$ssid_hex
@@ -121,54 +180,28 @@ $psk_line
 EOF
 
 	mkdir -p "$(dirname "$LOGF")"
-	wlog "associating $device with \"$ssid\""
+	wlog "starting station association on $device"
 	# no -B on purpose; stdio redirected so this never holds a caller's channel
 	/usr/sbin/wpa_supplicant -Dnl80211 -i "$device" -c "$CONF" \
 		</dev/null >>"$LOGF" 2>&1 &
 	echo $! > "$PIDF"
+	printf '%s\n' "$device" > "$DEVF"
 
-	# Wait for a real association before handing over to netifd, otherwise the
-	# DHCP client burns its retries against a dead link.
-	local i bssid
-	i=0
-	while [ $i -lt 30 ]; do
-		sleep 1
-		bssid="$(iwconfig "$device" 2>/dev/null | sed -n 's/.*Access Point: *\([0-9A-Fa-f:]*\).*/\1/p')"
-		case "$bssid" in
-		""|"Not-Associated"|"00:00:00:00:00:00") ;;
-		*)
-			wlog "associated with $bssid after ${i}s — bringing up wwan"
-			# netifd will not adopt a phy80211 device on its own; hand it
-			# over explicitly (see the header) before asking for DHCP.
-			ubus call "network.interface.wwan" add_device \
-				"{\"name\":\"$device\"}" 2>/dev/null \
-				|| wlog "add_device failed — wwan will report NO_DEVICE"
-			ifup wwan
-			# The uplink only becomes visible in LuCI once netifd
-			# re-runs its wireless setup: our reporting driver lists
-			# the interfaces that are UP, and this one just came up.
-			# It takes a down/up cycle — `reconf` does not re-run the
-			# setup script. Safe because that driver's teardown is a
-			# no-op. See /lib/netifd/wireless/mr1500x.sh.
-			ubus -t 10 call network.wireless down >/dev/null 2>&1
-			sleep 2
-			ubus -t 10 call network.wireless up >/dev/null 2>&1
-			return 0
-			;;
-		esac
-		i=$((i + 1))
-	done
-
-	wlog "no association after ${i}s; supplicant left running (see $LOGF)"
-	return 1
+	start_watch "$device" "$(cat "$PIDF")"
+	return 0
 }
 
 stop() {
 	local device
 	config_load mr1500x-wifi
 	config_get device wwan device 'wlan1-vxd'
+	[ -s "$DEVF" ] && device=$(cat "$DEVF")
+	if [ -s "$WATCHPIDF" ]; then
+		kill "$(cat "$WATCHPIDF")" 2>/dev/null || :
+		rm -f "$WATCHPIDF"
+	fi
 
-	ifdown wwan 2>/dev/null
+	ubus -t 3 call network.interface.wwan down >/dev/null 2>&1
 	# Detach the external device again, so a later start() re-attaches a
 	# device netifd is not already holding a stale reference to.
 	ubus call "network.interface.wwan" remove_device \
@@ -177,6 +210,6 @@ stop() {
 		kill "$(cat "$PIDF" 2>/dev/null)" 2>/dev/null
 		rm -f "$PIDF"
 	fi
-	rm -f "$CONF"
+	rm -f "$CONF" "$DEVF"
 	return 0
 }

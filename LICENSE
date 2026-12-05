@@ -46,3 +46,7 @@ that extracts them.
 This project is not affiliated with, endorsed by, or supported by Mercusys or
 TP-Link. Product names are used only to identify the hardware this software
 runs on.
+
+The fork's installer, bridge scripts, tests and documentation are also offered
+under GPL version 2. See COPYING for the full text. The vendor kernel patch
+is provided under Linux's GPL version 2 terms.

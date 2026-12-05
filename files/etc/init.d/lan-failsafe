@@ -6,22 +6,24 @@
 # unreachable and the only recovery is physically forcing U-Boot rescue. That
 # already cost us one recovery cycle.
 #
-# So: 60s after boot, if nothing owns 192.168.1.1, bring the LAN up by hand at
+# So: 60s after boot, if the configured static LAN IP is missing, bring it up at
 # the raw-netdev level. This never fights netifd — it only acts when netifd has
 # demonstrably not done the job.
 #
 # Runs last, and in the background so it can never stall boot.
 START=99
+. /lib/functions/mr1500x-netup.sh
 
 boot() { start "$@"; }
 
-lan_has_ip() {
-	ip -4 addr show 2>/dev/null | grep -q '192\.168\.1\.1/'
-}
-
 failsafe() {
+	local settings lan_ip lan_mask
 	sleep 60
-	lan_has_ip && exit 0
+	settings=$(mr1500x_lan_settings) || return 0
+	set -- $settings
+	lan_ip=$1
+	lan_mask=$2
+	mr1500x_has_lan_ip "$lan_ip" && return 0
 
 	logger -t lan-failsafe "netifd did not configure LAN; applying failsafe"
 
@@ -40,10 +42,11 @@ failsafe() {
 	ip link set eth0 up 2>/dev/null
 	ip link set eth0.2 up 2>/dev/null
 	ip link set br-lan up 2>/dev/null
-	ip addr add 192.168.1.1/24 dev br-lan 2>/dev/null
+	ifconfig br-lan "$lan_ip" netmask "$lan_mask" up 2>/dev/null
 
 	# if the bridge path failed, fall back to the bare vlan netdev
-	lan_has_ip || ip addr add 192.168.1.1/24 dev eth0.2 2>/dev/null
+	mr1500x_has_lan_ip "$lan_ip" || \
+		ifconfig eth0.2 "$lan_ip" netmask "$lan_mask" up 2>/dev/null
 
 	logger -t lan-failsafe "failsafe applied: $(ip -4 -o addr show | tr '\n' ' ')"
 }

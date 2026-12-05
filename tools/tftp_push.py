@@ -49,6 +49,7 @@ these two guards catch "wrong image" and "not a Mercusys recovery
 server", not "right family, wrong board". --force skips both.
 """
 import os
+import hashlib
 import socket
 import struct
 import sys
@@ -112,7 +113,7 @@ def peer_mac(ip):
     return None
 
 
-def main(dev, path, force=False):
+def main(dev, path, force=False, source=None, expected_sha256=None):
     name = os.path.basename(path)
     if name in MAGIC_NAMES:
         print(f"refusing magic filename {name}")
@@ -125,6 +126,9 @@ def main(dev, path, force=False):
     if not data:
         print("empty file")
         return 2
+    if expected_sha256 is not None and hashlib.sha256(data).hexdigest() != expected_sha256:
+        print("refusing to push: final image buffer SHA-256 does not match the verified image")
+        return 2
 
     desc, why = check_container(data, path)
     if why:
@@ -135,14 +139,12 @@ def main(dev, path, force=False):
     else:
         print(f"image: {desc}")
     # RFC1350 termination: the LAST data block must be shorter than 512.
-    if len(data) % BLK == 0:
-        data += b"\x00"
-        print("note: appended one 0x00 byte to make final block short")
-
-    nblk = -(-len(data) // BLK)  # ceil: last block is short by construction
+    nblk = len(data) // BLK + 1
     print(f"pushing {path} — {len(data)} bytes in {nblk} blocks to {dev}")
 
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    if source is not None:
+        s.bind((source, 0))
     s.settimeout(3.0)
     target = (dev, 69)          # WRQ goes to bootcode's accept port 69
     wrq = bytes([0, OP_WRQ]) + name.encode() + b"\0octet\0"
@@ -156,13 +158,15 @@ def main(dev, path, force=False):
                 reply, peer = s.recvfrom(600)
             except socket.timeout:
                 continue
+            if peer != target:
+                continue
             op = int.from_bytes(reply[:2], "big")
             if op == OP_ERR:
                 code = int.from_bytes(reply[2:4], "big")
                 msg = reply[4:].split(b"\0")[0].decode(errors="replace")
                 print(f"device ERROR {code}: {msg} for block {block}")
                 raise ConnectionError("device refused the transfer")
-            if op == OP_ACK and int.from_bytes(reply[2:4], "big") == block:
+            if reply == bytes([0, OP_ACK, block >> 8, block & 0xFF]):
                 return True
         return False
 
@@ -174,13 +178,15 @@ def main(dev, path, force=False):
                 reply, peer = s.recvfrom(600)
             except socket.timeout:
                 continue
+            if peer[0] != dev:
+                continue
             op = int.from_bytes(reply[:2], "big")
             if op == OP_ERR:
                 code = int.from_bytes(reply[2:4], "big")
                 msg = reply[4:].split(b"\0")[0].decode(errors="replace")
                 print(f"device ERROR {code}: {msg} on WRQ")
                 return 1
-            if op == OP_ACK and int.from_bytes(reply[2:4], "big") == 0:
+            if reply == bytes([0, OP_ACK, 0, 0]):
                 mac = peer_mac(dev)
                 print(f"device answered from {peer[0]}:{peer[1]}"
                       + (f", MAC {mac}" if mac else ""))
@@ -217,8 +223,9 @@ def main(dev, path, force=False):
             block = b + 1
             lo, hi = b * BLK, min((b + 1) * BLK, len(data))
             if not send_block(block, data[lo:hi]):
-                print(f"stuck at block {block} — aborting (nothing burned "
-                      f"beyond what blocks the device already ACKed)")
+                print(f"stuck at block {block} — transfer outcome uncertain. "
+                      "The final DATA may have arrived without its ACK. "
+                      "Keep powered for at least 3 minutes; do not retry automatically.")
                 return 1
             sent += 1
             if sent % 128 == 0:

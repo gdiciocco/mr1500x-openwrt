@@ -76,8 +76,9 @@ config wifi-iface 'default_radio0'
 	option ssid	'MR1500X'
 	option encryption	'psk2'
 
-# The upstream client uplink shares phy0 with the 2.4 GHz AP. It is reported to
-# netifd only while wlan1-vxd is actually up, so on a unit where no uplink is
+# The upstream client defaults to phy0/wlan1-vxd (2.4 GHz); selecting 5 GHz
+# uses phy1/wlan0-vxd. It is reported only while the selected STA is up.
+# On a unit where no uplink is
 # configured (the shipped default) it simply does not appear in LuCI.
 #
 # *** SHIPPED WITH NO ssid AND NO key, AND IT MUST STAY THAT WAY. ***

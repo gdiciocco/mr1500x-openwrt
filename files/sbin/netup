@@ -14,8 +14,8 @@
 #     stock does this once from /etc/rc.d/S99zphyport -> link_up_all_ports().
 #     Without it there is NO ethernet carrier at all.
 #  2. Ensures the LAN CPU-trunk VLAN netdev eth0.2 exists and is up.
-#  3. Gives netifd a grace period, then configures 192.168.1.1 by hand if
-#     netifd never did.
+#  3. Gives netifd a grace period, then restores the configured static LAN
+#     address if netifd never did. The factory default remains 192.168.1.1.
 #
 # *** DO NOT WRITE /proc/rtl865x/link UNCONDITIONALLY IN THE LOOP ***
 # Every write triggers a full PHY re-enable in the vendor driver
@@ -28,6 +28,7 @@
 
 GRACE=6			# loops before self-assigning the IP (6 * 10s = 60s)
 n=0
+. /lib/functions/mr1500x-netup.sh
 
 phy_up() {
 	[ -e /proc/rtl865x/link ] && echo 1 > /proc/rtl865x/link 2>/dev/null
@@ -35,10 +36,6 @@ phy_up() {
 
 lan_carrier() {		# 1 = link up on the CPU trunk
 	cat /sys/class/net/eth0/carrier 2>/dev/null || echo 0
-}
-
-has_lan_ip() {
-	ifconfig 2>/dev/null | grep -q '192\.168\.1\.1'
 }
 
 ensure_vlan() {
@@ -68,7 +65,11 @@ while :; do
 		ensure_vlan
 	fi
 
-	if has_lan_ip; then
+	lan_settings=$(mr1500x_lan_settings) || { n=0; continue; }
+	set -- $lan_settings
+	lan_ip=$1
+	lan_mask=$2
+	if mr1500x_has_lan_ip "$lan_ip"; then
 		n=0
 	else
 		n=$((n + 1))
@@ -76,9 +77,9 @@ while :; do
 			ensure_vlan
 			brctl addbr br-lan 2>/dev/null
 			brctl addif br-lan eth0.2 2>/dev/null
-			ifconfig br-lan 192.168.1.1 netmask 255.255.255.0 up 2>/dev/null
-			has_lan_ip || \
-				ifconfig eth0.2 192.168.1.1 netmask 255.255.255.0 up 2>/dev/null
+			ifconfig br-lan "$lan_ip" netmask "$lan_mask" up 2>/dev/null
+			mr1500x_has_lan_ip "$lan_ip" || \
+				ifconfig eth0.2 "$lan_ip" netmask "$lan_mask" up 2>/dev/null
 		fi
 	fi
 done

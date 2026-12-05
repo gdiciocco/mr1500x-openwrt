@@ -439,7 +439,7 @@ fi
 
 say "2. OpenWrt $OW_TAG source"
 if [ ! -d "$OW/.git" ]; then
-    git clone -q --branch "$OW_TAG" "$OW_REPO" "$OW"
+    git clone -q --depth 1 --branch "$OW_TAG" "$OW_REPO" "$OW"
 fi
 got=$(git -C "$OW" rev-parse HEAD)
 [ "$got" = "$OW_COMMIT" ] || die "OpenWrt checkout is $got, expected $OW_COMMIT"
@@ -456,7 +456,7 @@ make -C "$OW" defconfig >/dev/null
 # `make defconfig` DROPS symbols it does not recognise, silently. If the feeds
 # were not installed first, this is where the web UI quietly disappears.
 for sym in CONFIG_PACKAGE_luci-base=y CONFIG_PACKAGE_wpad-basic-wolfssl=y \
-           CONFIG_PACKAGE_wireless-tools=y CONFIG_PACKAGE_dropbear=y; do
+           CONFIG_PACKAGE_wireless-tools=y CONFIG_PACKAGE_dropbear=y CONFIG_PACKAGE_wpa-cli=y; do
     grep -q "^$sym" "$OW/.config" || die \
 "$sym did not survive 'make defconfig' — the feeds were not installed, and the
    image would come out without it. Delete $OW and re-run."
@@ -895,6 +895,11 @@ chk "5 GHz RF tables present" \
 chk "wpad carries the association patch" \
     'grep -aq "nl80211: sta_assoc " "$TREE/usr/sbin/wpad"'
 chk "iwpriv present" '[ -e "$TREE/usr/sbin/iwpriv" ]'
+chk "wpa_cli and dual-band STA state helper present" \
+    '[ -x "$TREE/usr/sbin/wpa_cli" ] && [ -s "$TREE/lib/functions/mr1500x-wwan.sh" ] &&
+     [ -s "$TREE/lib/functions/mr1500x-netup.sh" ]'
+chk "STA monitor JSON parser and private signature hash available" \
+    '[ -x "$TREE/usr/bin/jsonfilter" ] && [ -e "$TREE/usr/bin/sha256sum" ]'
 
 # --- the ones that decide whether it is safe to publish ---
 chk "no root shell service in the image" \

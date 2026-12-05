@@ -5,3 +5,7 @@ build-mr1500x/
 downloads/
 __pycache__/
 *.pyc
+prepared/
+.bridge-ssh/
+
+private-backups/

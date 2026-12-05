@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Guided MR1500X v2.0 installer. Run on the directly attached PC."""
+import getpass
+import hashlib
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools"))
+import prepare_bundle as bundle
+import tftp_handshake_check
+import tftp_push
+import tftp_wait_ready
+
+PREPARED = ROOT / "prepared"
+RECOVERY = "192.168.1.1"
+PC = "192.168.1.2"
+FALLBACK = "192.168.77.1"
+
+
+def verified():
+    manifest = json.loads((PREPARED / "images.json").read_text())
+    if set(manifest) != set(bundle.IMAGES) | set(bundle.PACKAGES):
+        raise ValueError("Incomplete preparation. Run Prepare while online.")
+    for name in manifest:
+        data = (PREPARED / name).read_bytes()
+        if bundle.digest(data) != manifest[name]:
+            raise ValueError(f"{name} has changed. Run Prepare again.")
+        if name in bundle.IMAGES:
+            bundle.validate(name, data)
+        elif manifest[name] != bundle.PACKAGES[name][1]:
+            raise ValueError("Unexpected offline package")
+    return manifest
+
+
+def prepare():
+    if os.name == "nt":
+        subprocess.run(["wsl.exe", "-d", "Ubuntu-22.04", "--exec", "bash", "./prepare.sh"],
+                       cwd=ROOT, check=True)
+    else:
+        subprocess.run(["bash", str(ROOT / "prepare.sh")], check=True)
+    verified()
+
+
+def confirm(prompt):
+    if input(prompt + "\n> ").strip() != "MR1500X v2.0":
+        raise ValueError("Cancelled. The confirmation must match the model and revision.")
+
+
+def flash(name):
+    manifest = verified()
+    print("Use only an MR1500X EU v2.0. Export any settings you need first.")
+    print("Connect just the PC and a LAN port. Unplug other network paths. Set Ethernet to "
+          "192.168.1.2 / 255.255.255.0 without a gateway. Save the settings.")
+    print("Power off. Hold Reset while powering on, hold about 10 seconds, then release.")
+    if name == "it-kernel.bin" and input("This changes the Italian radio plan. Type IT if operating in Italy: ") != "IT":
+        return
+    if name == "stock-root.bin":
+        print("Restoring the stock filesystem overwrites the OpenWrt settings partition.")
+    confirm(f"About to write {name}. Read the label and type MR1500X v2.0 to proceed.")
+    ok, _ = tftp_handshake_check.verify_http(RECOVERY, PC)
+    if not ok:
+        raise ValueError("Mercusys recovery page not recognized. Check Reset, Ethernet and address.")
+    rc = tftp_push.main(RECOVERY, str(PREPARED / name), source=PC, expected_sha256=manifest[name])
+    if rc:
+        raise ValueError("Transfer incomplete. Keep power connected. See Recovery in docs/INSTALL.md.")
+    print("Transfer acknowledged. Leave power connected for at least three minutes.", flush=True)
+    time.sleep(180)
+    if "kernel" in name:
+        print("The kernel normally reboots the router automatically. Verify the running kernel before continuing.")
+    elif tftp_wait_ready.wait_for_ready(RECOVERY, 120) is not None:
+        print("Recovery is responding again. Power off, then start normally with Reset released.")
+    else:
+        print("Readiness unconfirmed. Keep power connected and follow Recovery in docs/INSTALL.md.")
+
+
+def ssh_options():
+    directory = ROOT / ".bridge-ssh"
+    directory.mkdir(mode=0o700, exist_ok=True)
+    return ["-o", 'UserKnownHostsFile="' + (directory / "known_hosts").as_posix() + '"',
+            "-o", "HostKeyAlias=mr1500x-local-unit", "-o", "ConnectTimeout=8"]
+
+
+def target(default):
+    addr = ipaddress.IPv4Address(input(f"Wired router address [{default}]: ").strip() or default)
+    return f"root@{addr}"
+
+
+def profile(ssid, password, country, address, gateway):
+    ssid_bytes = ssid.encode("utf-8")
+    if not 1 <= len(ssid_bytes) <= 32 or any(ord(c) < 32 or ord(c) == 127 for c in ssid):
+        raise ValueError("Enter a Wi-Fi name of 1 to 32 bytes without control characters.")
+    if not re.fullmatch(r"[ -~]{8,63}", password):
+        raise ValueError("WPA2 requires 8 to 63 printable ASCII characters.")
+    if not re.fullmatch(r"[A-Z]{2}", country):
+        raise ValueError("Enter your two-letter country code.")
+    if "/" not in address:
+        raise ValueError("Include the prefix length, for example /24.")
+    iface = ipaddress.IPv4Interface(address)
+    net = iface.network
+    gw = ipaddress.IPv4Address(gateway)
+    if (net.prefixlen >= 31 or gw not in net or iface.ip == gw or
+            {gw, iface.ip} & {net.network_address, net.broadcast_address} or
+            net.overlaps(ipaddress.IPv4Network(FALLBACK + "/24", strict=False))):
+        raise ValueError("Select distinct usable addresses in the same uplink subnet, outside the fallback LAN.")
+    key = hashlib.pbkdf2_hmac("sha1", password.encode("ascii"), ssid_bytes, 4096, 32).hex()
+    return "\n".join([ssid, key, country, str(iface.ip), str(net.netmask), str(gw), ""]).encode("utf-8")
+
+
+def configure():
+    verified()
+    host = target(RECOVERY)
+    print("Use a direct Ethernet cable. Unplug any second wired path to the upstream LAN.")
+    if input("Type ISOLATED when only this PC is attached to the router: ") != "ISOLATED":
+        return
+    if not all(shutil.which(x) for x in ("ssh", "scp")):
+        raise ValueError("Install the OpenSSH client on the PC.")
+    opts = ssh_options()
+    ssh = ["ssh", *opts, host]
+    subprocess.run([*ssh, "test -x /etc/init.d/mr1500x-wwan && test -e /sys/class/net/wlan0-vxd "
+                    "&& grep -q 'wireless PVID 0' /etc/init.d/mr1500x-wwan"], check=True)
+    data = profile(input("Upstream 5 GHz WPA2 network name: "), getpass.getpass("Wi-Fi passphrase: "),
+                   input("Your two-letter operating country: ").strip().upper(),
+                   input("Reserved, unused management IPv4 with prefix (example 192.168.10.40/24): ").strip(),
+                   input("Upstream IPv4 gateway (example 192.168.10.1): ").strip())
+    remote = "/tmp/mr1500x-setup-" + secrets.token_hex(8)
+    subprocess.run([*ssh, f"umask 077 && mkdir -p {remote}/bridge {remote}/packages"], check=True)
+    try:
+        for folder, paths in (("bridge", [ROOT / "bridge" / n for n in
+                              ("apply-profile.sh", "restore-profile.sh", "check-persistence.sh")]),
+                              ("packages", [PREPARED / n for n in bundle.PACKAGES])):
+            subprocess.run(["scp", "-O", *opts, *map(str, paths), host + ":" + remote + "/" + folder + "/"], check=True)
+        subprocess.run([*ssh, f"sh {remote}/bridge/apply-profile.sh 5g"], input=data, check=True)
+    finally:
+        subprocess.run([*ssh, f"rm -rf {remote}"], check=False)
+    if input("Type REBOOT to start the saved profile now: ") == "REBOOT":
+        subprocess.run([*ssh, "sync && reboot"], check=False)
+    print("After reboot set Ethernet to automatic IP/DNS. For wired management use 192.168.77.2/24.")
+
+
+def status():
+    host = target(FALLBACK)
+    cmd = ("cat /proc/version; wpa_cli -i wlan0-vxd status | grep -E '^(wpa_state|freq)='; "
+           "ifstatus wwan | jsonfilter -e '@.up' -e '@.l3_device'; "
+           "pidof relayd; gw=$(uci -q get network.wwan.gateway); "
+           "test -n \"$gw\" && ping -c 3 -I wlan0-vxd \"$gw\"")
+    subprocess.run(["ssh", *ssh_options(), host, cmd], check=True)
+
+
+def system_check():
+    host = target(RECOVERY)
+    ssh = ["ssh", *ssh_options(), host]
+    subprocess.run([*ssh, "cat /proc/version; if grep -q 'mr1500x@bridge-kit' /proc/version; "
+                    "then echo 'Fork kernel marker present'; else echo 'Vendor or other kernel'; fi; "
+                    "test -x /etc/init.d/mr1500x-wwan"], check=True)
+    check = (ROOT / "bridge/check-persistence.sh").read_bytes()
+    subprocess.run([*ssh, "sh -s"], input=check, check=True)
+    print("Persistent JFFS2 storage ready.")
+
+
+def repair_storage():
+    print("Use this only after a factory installation reports a RAM overlay and settings disappear.")
+    print("Wait two minutes after normal boot. This checks the running kernel, ROM tools, partition "
+          "boundaries, mount state and the exact JFFS2 failure before permitting a repair.")
+    host = target(RECOVERY)
+    opts = ssh_options()
+    ssh = ["ssh", *opts, host]
+    nonce = secrets.token_hex(8)
+    remote = "/tmp/mercusys-overlay-repair-" + nonce
+    subprocess.run([*ssh, f"umask 077 && mkdir {remote}"], check=True)
+    script = remote + "/repair.sh"
+    subprocess.run(["scp", "-O", *opts, str(ROOT / "bridge/repair-overlay.sh"), host + ":" + script], check=True)
+    subprocess.run([*ssh, "sh " + script + " check"], check=True)
+    backup = subprocess.check_output([*ssh, "sh " + script + " backup"], text=True)
+    local = ROOT / "private-backups" / nonce
+    local.mkdir(mode=0o700, parents=True)
+    hashes = {}
+    for name, size in (("rootfs_data-before.bin", 5898240), ("factory-tail-before.bin", 327680),
+                       ("ART-before.bin", 65536)):
+        match = re.search(r"^BACKUP_SHA256 ([a-f0-9]{64}) " + str(size) + " " + re.escape(name) + "$",
+                          backup, re.MULTILINE)
+        if not match:
+            raise ValueError("Missing router backup digest")
+        subprocess.run(["scp", "-O", *opts, host + ":" + remote + "/" + name, str(local / name)], check=True)
+        data = (local / name).read_bytes()
+        if len(data) != size or bundle.digest(data) != match[1]:
+            raise ValueError("Backup size or checksum mismatch")
+        hashes[name] = match[1]
+    print("Verified private backups:", local)
+    if input("Type ERASE SETTINGS to erase only the checked settings partition: ") != "ERASE SETTINGS":
+        return
+    subprocess.run([*ssh, "sh " + script + " erase " + hashes["rootfs_data-before.bin"]], check=True)
+    print("Reboot normally, wait two minutes, then set the root password in LuCI again.")
+
+
+def main():
+    print("Mercusys MR1500X EU v2.0 | 5 GHz IPv4 client bridge\nRead docs/INSTALL.md before writing firmware.")
+    actions = [("Prepare files while online", prepare),
+               ("Verify all prepared files offline", verified),
+               ("Install OpenWrt root filesystem", lambda: flash("openwrt-root.bin")),
+               ("Install optional Italy DFS kernel", lambda: flash("it-kernel.bin")),
+               ("Configure the wireless bridge", configure),
+               ("Check the running bridge", status),
+               ("Restore official kernel", lambda: flash("stock-kernel.bin")),
+               ("Restore official filesystem (erases OpenWrt settings)", lambda: flash("stock-root.bin")),
+               ("Repair the specific first-boot storage failure", repair_storage),
+               ("Check installed system and storage", system_check)]
+    while True:
+        for n, (label, _) in enumerate(actions, 1):
+            print(f"{n}. {label}")
+        choice = input("Choose a number, or Q to quit: ").strip().upper()
+        if choice == "Q":
+            return
+        if choice not in {str(n) for n in range(1, len(actions) + 1)}:
+            continue
+        try:
+            actions[int(choice) - 1][1]()
+            print("Step finished.")
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(f"Stopped: {error}\nSee docs/INSTALL.md before retrying.")
+
+
+if __name__ == "__main__":
+    main()

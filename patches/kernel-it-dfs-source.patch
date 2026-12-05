@@ -1,0 +1,33 @@
+--- a/linux-4.4/drivers/net/wireless/realtek/g6_wifi_driver/core/rtw_chplan.c
++++ b/linux-4.4/drivers/net/wireless/realtek/g6_wifi_driver/core/rtw_chplan.c
+@@ -2462,7 +2462,7 @@
+ 	COUNTRY_CHPLAN_ENT("IQ", 0x05, 0x00, DEF    , 1, 1), /* Iraq */
+ 	COUNTRY_CHPLAN_ENT("IR", 0x3A, 0x00, DEF    , 0, 0), /* Iran */
+ 	COUNTRY_CHPLAN_ENT("IS", 0x5E, 0x00, DEF    , 1, 1), /* Iceland */
+-	COUNTRY_CHPLAN_ENT("IT", 0x5E, 0x00, DEF    , 1, 1), /* Italy */
++	COUNTRY_CHPLAN_ENT("IT", 0x3A, 0x00, DEF    , 1, 1), /* Italy */
+ 	COUNTRY_CHPLAN_ENT("JE", 0x3A, 0x00, DEF    , 1, 1), /* Jersey (UK) */
+ 	COUNTRY_CHPLAN_ENT("JM", 0x76, 0x00, DEF    , 1, 1), /* Jamaica */
+ 	COUNTRY_CHPLAN_ENT("JO", 0x05, 0x00, DEF    , 1, 1), /* Jordan */
+--- a/rtknet/drivers/net/rtl819x/rtl_nic.c
++++ b/rtknet/drivers/net/rtl819x/rtl_nic.c
+@@ -13,7 +13,7 @@
+  */
+ 
+ #include <linux/version.h>
+-#include <string.h>
++#include <linux/string.h>
+ 
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(3,2,0)
+ #define DRV_RELDATE		"Jan 27, 2014"
+--- a/linux-4.4/rtkload/Makefile
++++ b/linux-4.4/rtkload/Makefile
+@@ -326,7 +326,7 @@
+ ifdef GZIP_COMPRESS
+ 	cat vmlinux_img | gzip -9v > vmlinux_img.gz	
+ else
+-	./lzma e vmlinux_img vmlinux_img.gz
++	./lzma-26 e vmlinux_img vmlinux_img.gz -lc1 -lp2
+ endif
+ endif
+ 	$(CVIMG) vmlinuxhdr vmlinux_img.gz vmlinux_img.gz $(KERNEL_ROOT)/vmlinux

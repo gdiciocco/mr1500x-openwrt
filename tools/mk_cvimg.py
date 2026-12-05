@@ -56,10 +56,10 @@ def build(sig: bytes, start: int, burn: int, payload: bytes) -> bytes:
         payload += b"\x00"
     chk = (-sum16(payload)) & 0xFFFF
     be2 = chk.to_bytes(2, "big")
-    # r4 fix: uboot IMG_HEADER_T = 16 bytes; checkAutoFlashing with
-    # skip_header=1 (r6cr AND cr6c) burns from byte 16 with len = payload+2,
-    # checksumming header[16..16+len) which must sum to 0.
-    # => BOTH conventions: 16-byte header (sig+start+burn+len), payload,
+    # uboot IMG_HEADER_T = 16 bytes. Both signatures checksum bytes
+    # [16..16+len), which must sum to zero. sign_tbl sets r6cr skip=1
+    # (write payload+checksum) and cr6c skip=0 (write header too).
+    # BOTH containers have: 16-byte header (sig+start+burn+len), payload,
     #    TRAILING 2-byte checksum. (Old r6cr-with-leading-chk 18-byte header
     #    was wrong for the device; the 18-byte kit is superseded.)
     return sig + be32(start) + be32(burn) + be32(len(payload) + 2) + payload + be2

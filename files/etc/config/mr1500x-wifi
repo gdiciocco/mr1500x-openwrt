@@ -82,8 +82,9 @@ config wifi 'radio5g'
 # EQUIVALENT — one is not a workaround for the other, and a 4-way handshake that
 # never completes means the passphrase is wrong (that is what it turned out to
 # be here). See WIFI.md §7.
-# device: the 2.4 GHz STA vdev. It shares the radio with the 2.4 GHz AP, so
-# joining a network on another channel moves our own AP to that channel.
+# device: wlan1-vxd (2.4 GHz) or wlan0-vxd (5 GHz), pre-created by the
+# vendor driver. The selected STA shares its radio/channel with that band's AP.
+# 5 GHz STA has stock-source evidence; MR1500X v2 hardware validation is pending.
 # ---------------------------------------------------------------------------
 
 config wwan 'wwan'

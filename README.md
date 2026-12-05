@@ -2,9 +2,9 @@
 
 Connect Ethernet devices to an existing 5 GHz WPA2 network. The router joins the access point as a station. Wired clients receive IPv4 addresses from the upstream DHCP server through OpenWrt's `relayd`. A separate wired management address remains available if Wi-Fi goes down.
 
-**[Download the guided installer](https://github.com/gdiciocco/mr1500x-openwrt/releases/tag/v0.1.0)** · **[Installation and recovery guide](docs/INSTALL.md)** · **[Handoff for your agent](docs/AGENT-HANDOFF.md)**
+**[Download the guided installer](https://github.com/gdiciocco/mr1500x-openwrt/releases/tag/v0.1.1)** · **[Installation and recovery guide](docs/INSTALL.md)** · **[Handoff for your agent](docs/AGENT-HANDOFF.md)**
 
-Download **mr1500x-bridge-v0.1.0.zip** from the release assets and extract it. On Windows, double-click **START.cmd**. Choose **1** while your PC still has Internet. The installer fetches the inputs, builds the firmware locally and prepares the stock recovery images. Only connect the router when preparation has finished. The ZIP itself is an installer, not an image to upload to LuCI or the Mercusys web interface.
+Download **mr1500x-bridge-v0.1.1.zip** from the release assets and extract it. On Windows, double-click **START.cmd**. Choose **1** while your PC still has Internet. The installer fetches the inputs, builds the firmware locally and prepares the stock recovery images. Only connect the router when preparation has finished. The ZIP itself is an installer, not an image to upload to LuCI or the Mercusys web interface.
 
 ## Compatibility
 

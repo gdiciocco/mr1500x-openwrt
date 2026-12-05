@@ -11,6 +11,15 @@ import kernel_image
 TABLE_SHA = "69a68a8ea0902597bf062af3d2afc88f684d2042bb870acbfb1bd3e6e86c0a1f"
 
 
+def check_load_range(stream, size, elf):
+    # The vendor prefix varies. The entry is at byte four.
+    start = 0x80000000
+    entry = struct.unpack_from("<I", stream, 4)[0]
+    if not start <= entry < start + size < 0x80F00000 or entry != struct.unpack_from("<I", elf, 24)[0]:
+        raise ValueError("Unexpected decompression range or entry address")
+    return start
+
+
 def verify(kernel, nm):
     loader = kernel / "rtkload"
     image = (loader / "linux.bin").read_bytes()
@@ -24,13 +33,7 @@ def verify(kernel, nm):
     decoder = lzma.LZMADecompressor(format=lzma.FORMAT_ALONE)
     if decoder.decompress(stream[8:]) != plain or not decoder.eof or len(decoder.unused_data) > 32:
         raise ValueError("Loader stream does not reproduce the raw kernel")
-    # The first word is the vendor stream type. The loader places the flat
-    # kernel at the board's fixed KSEG0 base, below the loader at 0x80f00000.
-    start = 0x80000000
-    entry = int.from_bytes(stream[4:8], "little")
-    elf = (kernel / "vmlinux").read_bytes()
-    if stream[:4] != bytes.fromhex("00000003") or start + len(plain) >= 0x80F00000 or entry != struct.unpack_from("<I", elf, 24)[0]:
-        raise ValueError("Unexpected decompression range or entry address")
+    start = check_load_range(stream, len(plain), (kernel / "vmlinux").read_bytes())
     symbols = subprocess.check_output([nm, "-S", str(kernel / "vmlinux")], text=True)
     symbol, = [line.split() for line in symbols.splitlines() if line.endswith(" country_chplan_map")]
     offset, size = int(symbol[0], 16) - start, int(symbol[1], 16)

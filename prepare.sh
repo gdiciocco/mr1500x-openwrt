@@ -9,7 +9,7 @@ if [[ $(uname -m) != x86_64 || $ID != ubuntu || $VERSION_ID != 22.04 || $(id -u)
     echo "Use a normal user in Ubuntu 22.04 on an x86-64 PC (WSL 2 is supported)." >&2
     exit 1
 fi
-work=$HOME/.cache/mr1500x-bridge-v0.1.0
+work=$HOME/.cache/mr1500x-bridge-v0.1
 mkdir -p "$work"
 exec 9>"$work/prepare.lock"
 flock -n 9 || { echo "Another preparation is running."; exit 1; }
@@ -25,14 +25,21 @@ chmod 755 "$source_dir"/files/etc/preinit "$source_dir"/files/etc/init.d/* \
     "$source_dir"/files/sbin/netup "$source_dir"/tools/*.py
 jobs=$(nproc)
 if (( jobs > 8 )); then jobs=8; fi
-if ! bash "$source_dir/build_image.sh" --workdir "$work/build" --check-deps > "$work/preflight.log" 2>&1 ||
-   ! dpkg-query -W -f='${Status}' zlib1g:i386 2>/dev/null | grep -q 'install ok installed'; then
+packages=(build-essential git python3 curl unzip rsync xz-utils bc gawk flex bison patch file perl
+    gettext zlib1g-dev libssl-dev libncurses-dev libc6:i386 zlib1g:i386 libstdc++6:i386 wget time
+    ca-certificates python3-distutils python3-setuptools bzip2 libelf-dev libusb-1.0-0-dev
+    libxml-parser-perl swig xsltproc)
+missing=()
+for package in "${packages[@]}"; do
+    if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) != 'install ok installed' ]]; then
+        missing+=("$package")
+    fi
+done
+if (( ${#missing[@]} )); then
     echo "Installing Ubuntu build dependencies. sudo may ask for your Linux password."
     sudo dpkg --add-architecture i386
     sudo apt-get update
-    sudo apt-get install -y build-essential git python3 curl unzip rsync xz-utils bc gawk flex bison \
-        patch file perl gettext zlib1g-dev libssl-dev libncurses-dev libc6:i386 zlib1g:i386 \
-        libstdc++6:i386 wget time ca-certificates python3-distutils bzip2
+    sudo apt-get install -y "${missing[@]}"
 fi
 echo "Building on the Linux disk. Detailed build logs are in $work/build."
 bash "$source_dir/build_image.sh" --workdir "$work/build" --jobs "$jobs" --keep

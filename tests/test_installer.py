@@ -1,6 +1,7 @@
 import hashlib
 import json
 import io
+import struct
 import tarfile
 from pathlib import Path
 import tempfile
@@ -12,9 +13,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import start
 import mk_cvimg
 import uboot_fs_seal
+import check_kernel_build
 
 
 class Installer(unittest.TestCase):
+    def test_vendor_prefix_can_vary_but_entry_address_must_match(self):
+        entry = 0x80000040
+        elf = bytes(24) + struct.pack("<I", entry)
+        for prefix in (1, 2, 3):
+            stream = struct.pack(">I", prefix) + struct.pack("<I", entry)
+            self.assertEqual(check_kernel_build.check_load_range(stream, 4096, elf), 0x80000000)
+        wrong = bytes(4) + struct.pack("<I", entry + 4)
+        with self.assertRaises(ValueError):
+            check_kernel_build.check_load_range(wrong, 4096, elf)
+        with self.assertRaises(ValueError):
+            check_kernel_build.check_load_range(stream, 16, elf)
+
     def test_setup_archive_keeps_credentials_out_of_files_on_the_pc(self):
         data = b"synthetic profile\n"
         with tempfile.TemporaryDirectory() as temp:

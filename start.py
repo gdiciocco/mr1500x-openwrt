@@ -2,6 +2,7 @@
 """Guided MR1500X v2.0 installer. Run on the directly attached PC."""
 import getpass
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -11,6 +12,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tarfile
 import time
 
 ROOT = Path(__file__).resolve().parent
@@ -121,10 +123,9 @@ def configure():
     print("Use a direct Ethernet cable. Unplug any second wired path to the upstream LAN.")
     if input("Type ISOLATED when only this PC is attached to the router: ") != "ISOLATED":
         return
-    if not all(shutil.which(x) for x in ("ssh", "scp")):
+    if not shutil.which("ssh"):
         raise ValueError("Install the OpenSSH client on the PC.")
-    opts = ssh_options()
-    ssh = ["ssh", *opts, host]
+    ssh = ["ssh", *ssh_options(), host]
     subprocess.run([*ssh, "test -x /etc/init.d/mr1500x-wwan && test -e /sys/class/net/wlan0-vxd "
                     "&& grep -q 'wireless PVID 0' /etc/init.d/mr1500x-wwan"], check=True)
     data = profile(input("Upstream 5 GHz WPA2 network name: "), getpass.getpass("Wi-Fi passphrase: "),
@@ -132,18 +133,36 @@ def configure():
                    input("Reserved, unused management IPv4 with prefix (example 192.168.10.40/24): ").strip(),
                    input("Upstream IPv4 gateway (example 192.168.10.1): ").strip())
     remote = "/tmp/mr1500x-setup-" + secrets.token_hex(8)
-    subprocess.run([*ssh, f"umask 077 && mkdir -p {remote}/bridge {remote}/packages"], check=True)
-    try:
-        for folder, paths in (("bridge", [ROOT / "bridge" / n for n in
-                              ("apply-profile.sh", "restore-profile.sh", "check-persistence.sh")]),
-                              ("packages", [PREPARED / n for n in bundle.PACKAGES])):
-            subprocess.run(["scp", "-O", *opts, *map(str, paths), host + ":" + remote + "/" + folder + "/"], check=True)
-        subprocess.run([*ssh, f"sh {remote}/bridge/apply-profile.sh 5g"], input=data, check=True)
-    finally:
-        subprocess.run([*ssh, f"rm -rf {remote}"], check=False)
+    command = (f"umask 077 && mkdir {remote} && cd {remote} || exit 1; "
+               f"trap 'rm -rf {remote}' EXIT; tar -xf - && sh bridge/apply-profile.sh 5g < profile")
+    subprocess.run([*ssh, command], input=setup_archive(data), check=True)
     if input("Type REBOOT to start the saved profile now: ") == "REBOOT":
         subprocess.run([*ssh, "sync && reboot"], check=False)
     print("After reboot set Ethernet to automatic IP/DNS. For wired management use 192.168.77.2/24.")
+
+
+def setup_archive(profile_data):
+    files = {"profile": profile_data}
+    for name in ("apply-profile.sh", "restore-profile.sh", "check-persistence.sh"):
+        files["bridge/" + name] = (ROOT / "bridge" / name).read_bytes()
+    for name, (_, expected) in bundle.PACKAGES.items():
+        package = (PREPARED / name).read_bytes()
+        if bundle.digest(package) != expected:
+            raise ValueError(f"Package changed before transmission: {name}")
+        files["packages/" + name] = package
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
+        for folder in ("bridge", "packages"):
+            directory = tarfile.TarInfo(folder)
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o700
+            tar.addfile(directory)
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.mode = 0o600
+            member.size = len(data)
+            tar.addfile(member, io.BytesIO(data))
+    return buf.getvalue()
 
 
 def status():
@@ -177,7 +196,8 @@ def repair_storage():
     remote = "/tmp/mercusys-overlay-repair-" + nonce
     subprocess.run([*ssh, f"umask 077 && mkdir {remote}"], check=True)
     script = remote + "/repair.sh"
-    subprocess.run(["scp", "-O", *opts, str(ROOT / "bridge/repair-overlay.sh"), host + ":" + script], check=True)
+    subprocess.run([*ssh, "umask 077 && cat > " + script],
+                   input=(ROOT / "bridge/repair-overlay.sh").read_bytes(), check=True)
     subprocess.run([*ssh, "sh " + script + " check"], check=True)
     backup = subprocess.check_output([*ssh, "sh " + script + " backup"], text=True)
     local = ROOT / "private-backups" / nonce
@@ -189,7 +209,8 @@ def repair_storage():
                           backup, re.MULTILINE)
         if not match:
             raise ValueError("Missing router backup digest")
-        subprocess.run(["scp", "-O", *opts, host + ":" + remote + "/" + name, str(local / name)], check=True)
+        with (local / name).open("xb") as file:
+            subprocess.run([*ssh, "cat " + remote + "/" + name], stdout=file, check=True)
         data = (local / name).read_bytes()
         if len(data) != size or bundle.digest(data) != match[1]:
             raise ValueError("Backup size or checksum mismatch")

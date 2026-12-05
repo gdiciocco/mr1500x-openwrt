@@ -1,5 +1,7 @@
 import hashlib
 import json
+import io
+import tarfile
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +15,23 @@ import uboot_fs_seal
 
 
 class Installer(unittest.TestCase):
+    def test_setup_archive_keeps_credentials_out_of_files_on_the_pc(self):
+        data = b"synthetic profile\n"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "sample.ipk").write_bytes(b"fixture")
+            packages = {"sample.ipk": ("base", hashlib.sha256(b"fixture").hexdigest())}
+            with patch.object(start, "PREPARED", path), patch.dict(start.bundle.PACKAGES, packages, clear=True):
+                result = start.setup_archive(data)
+                self.assertEqual(list(path.iterdir()), [path / "sample.ipk"])
+                with tarfile.open(fileobj=io.BytesIO(result)) as contents:
+                    self.assertEqual(contents.extractfile("profile").read(), data)
+                    self.assertEqual(contents.getmember("profile").mode, 0o600)
+                    self.assertEqual(contents.extractfile("packages/sample.ipk").read(), b"fixture")
+                (path / "sample.ipk").write_bytes(b"modified")
+                with self.assertRaises(ValueError):
+                    start.setup_archive(data)
+
     def test_profile_handles_punctuation_and_utf8_without_shell_interpolation(self):
         ssid = "Lab '$ réseau"
         passphrase = 'abc DEF"$123'

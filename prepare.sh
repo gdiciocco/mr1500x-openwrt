@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Download, build and verify locally. This step never contacts the router.
 set -euo pipefail
+umask 022
 repo=$(cd "$(dirname "$0")" && pwd)
 cd "$repo"
 source /etc/os-release
@@ -18,6 +19,7 @@ for path in build_image.sh tools files src modules config patches; do
     cp -R "$repo/$path" "$source_dir/"
 done
 find "$source_dir" -type f -exec chmod 644 {} +
+find "$source_dir" -mindepth 1 -type d -exec chmod 755 {} +
 chmod 755 "$source_dir"/files/etc/preinit "$source_dir"/files/etc/init.d/* \
     "$source_dir"/files/etc/rc.button/reset "$source_dir"/files/lib/netifd/wireless/mac80211.sh \
     "$source_dir"/files/sbin/netup "$source_dir"/tools/*.py
